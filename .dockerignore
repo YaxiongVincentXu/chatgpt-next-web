@@ -95,3 +95,8 @@ Thumbs.db
 # secret key
 *.key
 *.key.pub
+.env*
+.git
+.vercel
+*.pem
+app/mcp/mcp_config.json
