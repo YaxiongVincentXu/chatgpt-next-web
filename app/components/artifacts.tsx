@@ -20,6 +20,8 @@ import { Modal, showToast } from "./ui-lib";
 import { copyToClipboard, downloadAs } from "../utils";
 import { Path, ApiPath, REPO_URL } from "@/app/constant";
 import { Loading } from "./home";
+import { useAccessStore } from "../store/access";
+import { ACCESS_CODE_PREFIX } from "../constant";
 import styles from "./artifacts.module.scss";
 
 type HTMLPreviewProps = {
@@ -49,11 +51,14 @@ export const HTMLPreview = forwardRef<HTMLPreviewHandler, HTMLPreviewProps>(
 
     useEffect(() => {
       const handleMessage = (e: any) => {
-        const { id, height, title } = e.data;
-        setTitle(title);
-        if (id == frameId) {
-          setIframeHeight(height);
-        }
+        if (
+          e.source !== iframeRef.current?.contentWindow ||
+          e.data?.id !== frameId
+        )
+          return;
+        const { height, title } = e.data;
+        if (typeof title === "string") setTitle(title);
+        if (Number.isFinite(height) && height > 0) setIframeHeight(height);
       };
       window.addEventListener("message", handleMessage);
       return () => {
@@ -129,6 +134,12 @@ export function ArtifactsShareButton({
       ? Promise.resolve({ id })
       : fetch(ApiPath.Artifacts, {
           method: "POST",
+          headers: {
+            Authorization:
+              "Bearer " +
+              ACCESS_CODE_PREFIX +
+              useAccessStore.getState().accessCode,
+          },
           body: code,
         })
           .then((res) => res.json())

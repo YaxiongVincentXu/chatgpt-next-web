@@ -1,129 +1,98 @@
-import { NextRequest } from "next/server";
-import { getServerSideConfig } from "../config/server";
-import md5 from "spark-md5";
+import { createHash, timingSafeEqual } from "node:crypto";
+import type { NextRequest } from "next/server";
+import { getServerSideConfig, accessCodes } from "../config/server";
 import { ACCESS_CODE_PREFIX, ModelProvider } from "../constant";
 
-function getIP(req: NextRequest) {
-  let ip = req.ip ?? req.headers.get("x-real-ip");
-  const forwardedFor = req.headers.get("x-forwarded-for");
-
-  if (!ip && forwardedFor) {
-    ip = forwardedFor.split(",").at(0) ?? "";
-  }
-
-  return ip;
+function digest(value: string) {
+  return createHash("sha256").update(value).digest();
 }
 
-function parseApiKey(bearToken: string) {
-  const token = bearToken.trim().replaceAll("Bearer ", "").trim();
-  const isApiKey = !token.startsWith(ACCESS_CODE_PREFIX);
-
-  return {
-    accessCode: isApiKey ? "" : token.slice(ACCESS_CODE_PREFIX.length),
-    apiKey: isApiKey ? token : "",
-  };
+// Compare fixed-length digests and check every configured code.
+export function validAccessCode(req: Request): boolean {
+  const token = req.headers.get("authorization")?.match(/^Bearer (\S+)$/i)?.[1];
+  if (!token?.startsWith(ACCESS_CODE_PREFIX)) return false;
+  const code = token.slice(ACCESS_CODE_PREFIX.length);
+  if (!code) return false;
+  const candidate = digest(code);
+  let valid = false;
+  for (const allowed of accessCodes()) {
+    valid = timingSafeEqual(candidate, digest(allowed)) || valid;
+  }
+  return valid;
 }
 
-export function auth(req: NextRequest, modelProvider: ModelProvider) {
-  const authToken = req.headers.get("Authorization") ?? "";
+function sharedKey(
+  provider: ModelProvider,
+  config: ReturnType<typeof getServerSideConfig>,
+  azure: boolean,
+) {
+  switch (provider) {
+    case ModelProvider.GPT:
+      return azure ? config.azureApiKey : config.apiKey;
+    case ModelProvider.Stability:
+      return config.stabilityApiKey;
+    case ModelProvider.GeminiPro:
+      return config.googleApiKey;
+    case ModelProvider.Claude:
+      return config.anthropicApiKey;
+    case ModelProvider.Doubao:
+      return config.bytedanceApiKey;
+    case ModelProvider.Qwen:
+      return config.alibabaApiKey;
+    case ModelProvider.Moonshot:
+      return config.moonshotApiKey;
+    case ModelProvider.Iflytek:
+      return config.iflytekApiKey && config.iflytekApiSecret
+        ? config.iflytekApiKey + ":" + config.iflytekApiSecret
+        : undefined;
+    case ModelProvider.DeepSeek:
+      return config.deepseekApiKey;
+    case ModelProvider.XAI:
+      return config.xaiApiKey;
+    case ModelProvider.ChatGLM:
+      return config.chatglmApiKey;
+    case ModelProvider.SiliconFlow:
+      return config.siliconFlowApiKey;
+    case ModelProvider["302.AI"]:
+      return config.ai302ApiKey;
+    default:
+      return undefined;
+  }
+}
 
-  // check if it is openai api key or user token
-  const { accessCode, apiKey } = parseApiKey(authToken);
+export function auth(req: NextRequest, provider: ModelProvider) {
+  const config = getServerSideConfig();
+  const denied = { error: true, msg: "Authorization required" };
+  const azure = req.nextUrl.pathname.startsWith("/api/azure/");
+  const token = req.headers.get("authorization")?.match(/^Bearer (\S+)$/i)?.[1];
+  const nativeHeader = azure
+    ? "api-key"
+    : provider === ModelProvider.GeminiPro
+      ? "x-goog-api-key"
+      : provider === ModelProvider.Claude
+        ? "x-api-key"
+        : undefined;
+  const nativeKey = nativeHeader && req.headers.get(nativeHeader)?.trim();
+  if (nativeKey && req.headers.has("authorization")) return denied;
 
-  const hashedCode = md5.hash(accessCode ?? "").trim();
-
-  const serverConfig = getServerSideConfig();
-  console.log("[Auth] allowed hashed codes: ", [...serverConfig.codes]);
-  console.log("[Auth] got access code:", accessCode);
-  console.log("[Auth] hashed access code:", hashedCode);
-  console.log("[User IP] ", getIP(req));
-  console.log("[Time] ", new Date().toLocaleString());
-
-  if (serverConfig.needCode && !serverConfig.codes.has(hashedCode) && !apiKey) {
-    return {
-      error: true,
-      msg: !accessCode ? "empty access code" : "wrong access code",
-    };
+  // These handlers sign requests using server secrets, never a client key.
+  if (provider === ModelProvider.Ernie || provider === ModelProvider.Hunyuan) {
+    if (!validAccessCode(req)) return denied;
+    req.headers.delete("authorization");
+    return { error: false };
   }
 
-  if (serverConfig.hideUserApiKey && !!apiKey) {
-    return {
-      error: true,
-      msg: "you are not allowed to access with your own api key",
-    };
+  const personalKey =
+    nativeKey || (token?.startsWith(ACCESS_CODE_PREFIX) ? null : token);
+  if (personalKey) {
+    if (config.hideUserApiKey) return denied;
+    req.headers.set("authorization", "Bearer " + personalKey);
+    return { error: false };
   }
 
-  // if user does not provide an api key, inject system api key
-  if (!apiKey) {
-    const serverConfig = getServerSideConfig();
-
-    // const systemApiKey =
-    //   modelProvider === ModelProvider.GeminiPro
-    //     ? serverConfig.googleApiKey
-    //     : serverConfig.isAzure
-    //     ? serverConfig.azureApiKey
-    //     : serverConfig.apiKey;
-
-    let systemApiKey: string | undefined;
-
-    switch (modelProvider) {
-      case ModelProvider.Stability:
-        systemApiKey = serverConfig.stabilityApiKey;
-        break;
-      case ModelProvider.GeminiPro:
-        systemApiKey = serverConfig.googleApiKey;
-        break;
-      case ModelProvider.Claude:
-        systemApiKey = serverConfig.anthropicApiKey;
-        break;
-      case ModelProvider.Doubao:
-        systemApiKey = serverConfig.bytedanceApiKey;
-        break;
-      case ModelProvider.Ernie:
-        systemApiKey = serverConfig.baiduApiKey;
-        break;
-      case ModelProvider.Qwen:
-        systemApiKey = serverConfig.alibabaApiKey;
-        break;
-      case ModelProvider.Moonshot:
-        systemApiKey = serverConfig.moonshotApiKey;
-        break;
-      case ModelProvider.Iflytek:
-        systemApiKey =
-          serverConfig.iflytekApiKey + ":" + serverConfig.iflytekApiSecret;
-        break;
-      case ModelProvider.DeepSeek:
-        systemApiKey = serverConfig.deepseekApiKey;
-        break;
-      case ModelProvider.XAI:
-        systemApiKey = serverConfig.xaiApiKey;
-        break;
-      case ModelProvider.ChatGLM:
-        systemApiKey = serverConfig.chatglmApiKey;
-        break;
-      case ModelProvider.SiliconFlow:
-        systemApiKey = serverConfig.siliconFlowApiKey;
-        break;
-      case ModelProvider.GPT:
-      default:
-        if (req.nextUrl.pathname.includes("azure/deployments")) {
-          systemApiKey = serverConfig.azureApiKey;
-        } else {
-          systemApiKey = serverConfig.apiKey;
-        }
-    }
-
-    if (systemApiKey) {
-      console.log("[Auth] use system api key");
-      req.headers.set("Authorization", `Bearer ${systemApiKey}`);
-    } else {
-      console.log("[Auth] admin did not provide an api key");
-    }
-  } else {
-    console.log("[Auth] use user api key");
-  }
-
-  return {
-    error: false,
-  };
+  if (!validAccessCode(req)) return denied;
+  const key = sharedKey(provider, config, azure);
+  if (!key) return { error: true, msg: "Provider is not configured" };
+  req.headers.set("authorization", "Bearer " + key);
+  return { error: false };
 }

@@ -1,3 +1,4 @@
+import { providerResponse } from "@/app/api/response";
 import { getServerSideConfig } from "@/app/config/server";
 import {
   BAIDU_BASE_URL,
@@ -5,7 +6,6 @@ import {
   ModelProvider,
   ServiceProvider,
 } from "@/app/constant";
-import { prettyObject } from "@/app/utils/format";
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/app/api/auth";
 import { isModelNotavailableInServer } from "@/app/utils/model";
@@ -17,8 +17,6 @@ export async function handle(
   req: NextRequest,
   { params }: { params: { path: string[] } },
 ) {
-  console.log("[Baidu Route] params ", params);
-
   if (req.method === "OPTIONS") {
     return NextResponse.json({ body: "OK" }, { status: 200 });
   }
@@ -45,9 +43,11 @@ export async function handle(
   try {
     const response = await request(req);
     return response;
-  } catch (e) {
-    console.error("[Baidu] ", e);
-    return NextResponse.json(prettyObject(e));
+  } catch {
+    return NextResponse.json(
+      { error: true, msg: "Provider request failed" },
+      { status: 502 },
+    );
   }
 }
 
@@ -65,9 +65,6 @@ async function request(req: NextRequest) {
   if (baseUrl.endsWith("/")) {
     baseUrl = baseUrl.slice(0, -1);
   }
-
-  console.log("[Proxy] ", path);
-  console.log("[Base Url]", baseUrl);
 
   const timeoutId = setTimeout(
     () => {
@@ -110,6 +107,7 @@ async function request(req: NextRequest) {
           ServiceProvider.Baidu as string,
         )
       ) {
+        clearTimeout(timeoutId);
         return NextResponse.json(
           {
             error: true,
@@ -120,24 +118,18 @@ async function request(req: NextRequest) {
           },
         );
       }
-    } catch (e) {
-      console.error(`[Baidu] filter`, e);
+    } catch {
+      clearTimeout(timeoutId);
+      return NextResponse.json(
+        { error: true, msg: "Invalid model request" },
+        { status: 400 },
+      );
     }
   }
   try {
     const res = await fetch(fetchUrl, fetchOptions);
 
-    // to prevent browser prompt for credentials
-    const newHeaders = new Headers(res.headers);
-    newHeaders.delete("www-authenticate");
-    // to disable nginx buffering
-    newHeaders.set("X-Accel-Buffering", "no");
-
-    return new Response(res.body, {
-      status: res.status,
-      statusText: res.statusText,
-      headers: newHeaders,
-    });
+    return providerResponse(res);
   } finally {
     clearTimeout(timeoutId);
   }

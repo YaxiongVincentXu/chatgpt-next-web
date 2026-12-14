@@ -1,3 +1,4 @@
+import { providerResponse } from "@/app/api/response";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSideConfig } from "@/app/config/server";
 import { ModelProvider, STABILITY_BASE_URL } from "@/app/constant";
@@ -7,8 +8,6 @@ export async function handle(
   req: NextRequest,
   { params }: { params: { path: string[] } },
 ) {
-  console.log("[Stability] params ", params);
-
   if (req.method === "OPTIONS") {
     return NextResponse.json({ body: "OK" }, { status: 200 });
   }
@@ -29,16 +28,6 @@ export async function handle(
 
   let path = `${req.nextUrl.pathname}`.replaceAll("/api/stability/", "");
 
-  console.log("[Stability Proxy] ", path);
-  console.log("[Stability Base Url]", baseUrl);
-
-  const timeoutId = setTimeout(
-    () => {
-      controller.abort();
-    },
-    10 * 60 * 1000,
-  );
-
   const authResult = auth(req, ModelProvider.Stability);
 
   if (authResult.error) {
@@ -50,7 +39,7 @@ export async function handle(
   const bearToken = req.headers.get("Authorization") ?? "";
   const token = bearToken.trim().replaceAll("Bearer ", "").trim();
 
-  const key = token ? token : serverConfig.stabilityApiKey;
+  const key = token;
 
   if (!key) {
     return NextResponse.json(
@@ -64,8 +53,14 @@ export async function handle(
     );
   }
 
+  const timeoutId = setTimeout(
+    () => {
+      controller.abort();
+    },
+    10 * 60 * 1000,
+  );
+
   const fetchUrl = `${baseUrl}/${path}`;
-  console.log("[Stability Url] ", fetchUrl);
   const fetchOptions: RequestInit = {
     headers: {
       "Content-Type": req.headers.get("Content-Type") || "multipart/form-data",
@@ -83,16 +78,7 @@ export async function handle(
 
   try {
     const res = await fetch(fetchUrl, fetchOptions);
-    // to prevent browser prompt for credentials
-    const newHeaders = new Headers(res.headers);
-    newHeaders.delete("www-authenticate");
-    // to disable nginx buffering
-    newHeaders.set("X-Accel-Buffering", "no");
-    return new Response(res.body, {
-      status: res.status,
-      statusText: res.statusText,
-      headers: newHeaders,
-    });
+    return providerResponse(res);
   } finally {
     clearTimeout(timeoutId);
   }

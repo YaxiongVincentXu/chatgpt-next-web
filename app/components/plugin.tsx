@@ -43,8 +43,8 @@ export function PluginPage() {
   const onSearch = (text: string) => {
     setSearchText(text);
     if (text.length > 0) {
-      const result = allPlugins.filter(
-        (m) => m?.title.toLowerCase().includes(text.toLowerCase()),
+      const result = allPlugins.filter((m) =>
+        m?.title.toLowerCase().includes(text.toLowerCase()),
       );
       setSearchPlugins(result);
     } else {
@@ -87,14 +87,12 @@ export function PluginPage() {
 
   const [loadUrl, setLoadUrl] = useState<string>("");
   const loadFromUrl = (loadUrl: string) =>
-    fetch(loadUrl)
-      .catch((e) => {
-        const p = new URL(loadUrl);
-        return fetch(`/api/proxy/${p.pathname}?${p.search}`, {
-          headers: {
-            "X-Base-URL": p.origin,
-          },
-        });
+    Promise.resolve()
+      .then(() => {
+        const url = new URL(loadUrl);
+        if (url.protocol !== "https:" || url.username || url.password)
+          throw new Error("Invalid plugin URL");
+        return fetch(url, { credentials: "omit", redirect: "error" });
       })
       .then((res) => res.text())
       .then((content) => {
@@ -202,7 +200,7 @@ export function PluginPage() {
                     </div>
                     <div className={clsx(styles["mask-info"], "one-line")}>
                       {Locale.Plugin.Item.Info(
-                        FunctionToolService.add(m).length,
+                        FunctionToolService.load(m)?.length ?? 0,
                       )}
                     </div>
                   </div>

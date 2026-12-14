@@ -2,12 +2,8 @@ import OpenAPIClientAxios from "openapi-client-axios";
 import { StoreKey } from "../constant";
 import { nanoid } from "nanoid";
 import { createPersistStore } from "../utils/store";
-import { getClientConfig } from "../config/client";
 import yaml from "js-yaml";
 import { adapter, getOperationId } from "../utils";
-import { useAccessStore } from "./access";
-
-const isApp = getClientConfig()?.isApp !== false;
 
 export type Plugin = {
   id: string;
@@ -49,36 +45,28 @@ export const FunctionToolService = {
       plugin?.authType == "basic"
         ? `Basic ${plugin?.authToken}`
         : plugin?.authType == "bearer"
-        ? `Bearer ${plugin?.authToken}`
-        : plugin?.authToken;
+          ? `Bearer ${plugin?.authToken}`
+          : plugin?.authToken;
     const authLocation = plugin?.authLocation || "header";
     const definition = yaml.load(plugin.content) as any;
     const serverURL = definition?.servers?.[0]?.url;
-    const baseURL = !isApp ? "/api/proxy" : serverURL;
-    const headers: Record<string, string | undefined> = {
-      "X-Base-URL": !isApp ? serverURL : undefined,
-    };
-    if (authLocation == "header") {
+    // Plugins are direct browser requests with their own explicit credentials.
+    const baseURL = new URL(serverURL);
+    if (baseURL.protocol !== "https:" || baseURL.username || baseURL.password) {
+      throw new Error("Plugin endpoints must use HTTPS");
+    }
+    const headers: Record<string, string> = {};
+    if (authLocation === "header" && tokenValue)
       headers[headerName] = tokenValue;
-    }
-    // try using openaiApiKey for Dalle3 Plugin.
-    if (!tokenValue && plugin.id === "dalle3") {
-      const openaiApiKey = useAccessStore.getState().openaiApiKey;
-      if (openaiApiKey) {
-        headers[headerName] = `Bearer ${openaiApiKey}`;
-      }
-    }
     const api = new OpenAPIClientAxios({
-      definition: yaml.load(plugin.content) as any,
+      definition,
       axiosConfigDefaults: {
         adapter: (window.__TAURI__ ? adapter : ["xhr"]) as any,
-        baseURL,
+        baseURL: baseURL.toString(),
         headers,
       },
     });
-    try {
-      api.initSync();
-    } catch (e) {}
+    api.initSync();
     const operations = api.getOperations();
     return (this.tools[plugin.id] = {
       api,
@@ -150,6 +138,14 @@ export const FunctionToolService = {
       }, {}),
     });
   },
+  // A stale or incomplete saved schema must not prevent chats from loading.
+  load(plugin: Plugin) {
+    try {
+      return this.add(plugin);
+    } catch {
+      return undefined;
+    }
+  },
   get(id: string) {
     return this.tools[id];
   },
@@ -195,13 +191,15 @@ export const usePluginStore = createPersistStore(
       const updatePlugin = { ...plugin };
       updater(updatePlugin);
       plugins[id] = updatePlugin;
-      FunctionToolService.add(updatePlugin, true);
+      delete FunctionToolService.tools[id];
+      if (updatePlugin.content) FunctionToolService.add(updatePlugin, true);
       set(() => ({ plugins }));
       get().markUpdate();
     },
     delete(id: string) {
       const plugins = get().plugins;
       delete plugins[id];
+      delete FunctionToolService.tools[id];
       set(() => ({ plugins }));
       get().markUpdate();
     },
@@ -211,7 +209,7 @@ export const usePluginStore = createPersistStore(
       const selected = (ids || [])
         .map((id) => plugins[id])
         .filter((i) => i)
-        .map((p) => FunctionToolService.add(p));
+        .flatMap((p) => FunctionToolService.load(p) ?? []);
       return [
         // @ts-ignore
         selected.reduce((s, i) => s.concat(i.tools), []),
@@ -230,42 +228,5 @@ export const usePluginStore = createPersistStore(
   {
     name: StoreKey.Plugin,
     version: 1,
-    onRehydrateStorage(state) {
-      // Skip store rehydration on server side
-      if (typeof window === "undefined") {
-        return;
-      }
-
-      fetch("./plugins.json")
-        .then((res) => res.json())
-        .then((res) => {
-          Promise.all(
-            res.map((item: any) =>
-              // skip get schema
-              state.get(item.id)
-                ? item
-                : fetch(item.schema)
-                    .then((res) => res.text())
-                    .then((content) => ({
-                      ...item,
-                      content,
-                    }))
-                    .catch((e) => item),
-            ),
-          ).then((builtinPlugins: any) => {
-            builtinPlugins
-              .filter((item: any) => item?.content)
-              .forEach((item: any) => {
-                const plugin = state.create(item);
-                state.updatePlugin(plugin.id, (plugin) => {
-                  const tool = FunctionToolService.add(plugin, true);
-                  plugin.title = tool.api.definition.info.title;
-                  plugin.version = tool.api.definition.info.version;
-                  plugin.builtin = true;
-                });
-              });
-          });
-        });
-    },
   },
 );

@@ -1,13 +1,29 @@
+// The realtime client holds a separate key and a configurable service URL.
+// Exclude both from newly exported settings and from old backups on import.
+export function backupSettings<T extends object>(
+  settings: T,
+): Omit<T, "realtimeConfig"> {
+  const { realtimeConfig, ...rest } = settings as T & {
+    realtimeConfig?: unknown;
+  };
+  return rest;
+}
+
 export function merge(target: any, source: any) {
-  Object.keys(source).forEach(function (key) {
-    if (
-      source.hasOwnProperty(key) && // Check if the property is not inherited
-      source[key] &&
-      typeof source[key] === "object" || key === "__proto__" || key === "constructor"
-    ) {
-      merge((target[key] = target[key] || {}), source[key]);
-      return;
+  for (const [key, value] of Object.entries(source)) {
+    if (["__proto__", "constructor", "prototype"].includes(key)) continue;
+    if (value && typeof value === "object") {
+      if (
+        !Object.hasOwn(target, key) ||
+        !target[key] ||
+        typeof target[key] !== "object" ||
+        Array.isArray(value) !== Array.isArray(target[key])
+      ) {
+        target[key] = Array.isArray(value) ? [] : {};
+      }
+      merge(target[key], value);
+    } else {
+      target[key] = value;
     }
-    target[key] = source[key];
-  });
-} 
+  }
+}

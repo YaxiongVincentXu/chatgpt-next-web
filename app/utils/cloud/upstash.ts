@@ -60,7 +60,6 @@ export function createUpstashClient(store: SyncStore) {
           .fill(0)
           .map((_, i) => this.redisGet(chunkIndexKey(i))),
       );
-      console.log("[Upstash] get full chunks", chunks);
       return chunks.join("");
     },
 

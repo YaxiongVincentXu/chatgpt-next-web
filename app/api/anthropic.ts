@@ -1,3 +1,4 @@
+import { providerResponse } from "@/app/api/response";
 import { getServerSideConfig } from "@/app/config/server";
 import {
   ANTHROPIC_BASE_URL,
@@ -6,7 +7,6 @@ import {
   ServiceProvider,
   ModelProvider,
 } from "@/app/constant";
-import { prettyObject } from "@/app/utils/format";
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "./auth";
 import { isModelNotavailableInServer } from "@/app/utils/model";
@@ -18,16 +18,13 @@ export async function handle(
   req: NextRequest,
   { params }: { params: { path: string[] } },
 ) {
-  console.log("[Anthropic Route] params ", params);
-
   if (req.method === "OPTIONS") {
     return NextResponse.json({ body: "OK" }, { status: 200 });
   }
 
   const subpath = params.path.join("/");
 
-  if (!ALLOWD_PATH.has(subpath)) {
-    console.log("[Anthropic Route] forbidden path ", subpath);
+  if (req.method !== "POST" || !ALLOWD_PATH.has(subpath)) {
     return NextResponse.json(
       {
         error: true,
@@ -49,9 +46,11 @@ export async function handle(
   try {
     const response = await request(req);
     return response;
-  } catch (e) {
-    console.error("[Anthropic] ", e);
-    return NextResponse.json(prettyObject(e));
+  } catch {
+    return NextResponse.json(
+      { error: true, msg: "Provider request failed" },
+      { status: 502 },
+    );
   }
 }
 
@@ -64,13 +63,11 @@ async function request(req: NextRequest) {
   let authValue =
     req.headers.get(authHeaderName) ||
     req.headers.get("Authorization")?.replaceAll("Bearer ", "").trim() ||
-    serverConfig.anthropicApiKey ||
     "";
 
   let path = `${req.nextUrl.pathname}`.replaceAll(ApiPath.Anthropic, "");
 
-  let baseUrl =
-    serverConfig.anthropicUrl || serverConfig.baseUrl || ANTHROPIC_BASE_URL;
+  let baseUrl = serverConfig.anthropicUrl || ANTHROPIC_BASE_URL;
 
   if (!baseUrl.startsWith("http")) {
     baseUrl = `https://${baseUrl}`;
@@ -79,9 +76,6 @@ async function request(req: NextRequest) {
   if (baseUrl.endsWith("/")) {
     baseUrl = baseUrl.slice(0, -1);
   }
-
-  console.log("[Proxy] ", path);
-  console.log("[Base Url]", baseUrl);
 
   const timeoutId = setTimeout(
     () => {
@@ -128,6 +122,7 @@ async function request(req: NextRequest) {
           ServiceProvider.Anthropic as string,
         )
       ) {
+        clearTimeout(timeoutId);
         return NextResponse.json(
           {
             error: true,
@@ -138,32 +133,18 @@ async function request(req: NextRequest) {
           },
         );
       }
-    } catch (e) {
-      console.error(`[Anthropic] filter`, e);
+    } catch {
+      clearTimeout(timeoutId);
+      return NextResponse.json(
+        { error: true, msg: "Invalid model request" },
+        { status: 400 },
+      );
     }
   }
-  // console.log("[Anthropic request]", fetchOptions.headers, req.method);
   try {
     const res = await fetch(fetchUrl, fetchOptions);
 
-    // console.log(
-    //   "[Anthropic response]",
-    //   res.status,
-    //   "   ",
-    //   res.headers,
-    //   res.url,
-    // );
-    // to prevent browser prompt for credentials
-    const newHeaders = new Headers(res.headers);
-    newHeaders.delete("www-authenticate");
-    // to disable nginx buffering
-    newHeaders.set("X-Accel-Buffering", "no");
-
-    return new Response(res.body, {
-      status: res.status,
-      statusText: res.statusText,
-      headers: newHeaders,
-    });
+    return providerResponse(res);
   } finally {
     clearTimeout(timeoutId);
   }

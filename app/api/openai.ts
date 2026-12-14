@@ -1,7 +1,6 @@
 import { type OpenAIListModelResponse } from "@/app/client/platforms/openai";
 import { getServerSideConfig } from "@/app/config/server";
 import { ModelProvider, OpenaiPath } from "@/app/constant";
-import { prettyObject } from "@/app/utils/format";
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "./auth";
 import { requestOpenai } from "./common";
@@ -23,6 +22,11 @@ function getModels(remoteModelRes: OpenAIListModelResponse) {
     );
   }
 
+  if (config.openaiAllowedModels.length) {
+    remoteModelRes.data = remoteModelRes.data.filter((model) =>
+      config.openaiAllowedModels.includes(model.id),
+    );
+  }
   return remoteModelRes;
 }
 
@@ -30,16 +34,24 @@ export async function handle(
   req: NextRequest,
   { params }: { params: { path: string[] } },
 ) {
-  console.log("[OpenAI Route] params ", params);
-
   if (req.method === "OPTIONS") {
     return NextResponse.json({ body: "OK" }, { status: 200 });
   }
 
   const subpath = params.path.join("/");
 
-  if (!ALLOWED_PATH.has(subpath)) {
-    console.log("[OpenAI Route] forbidden path ", subpath);
+  const readOnly = [
+    OpenaiPath.ListModelPath,
+    OpenaiPath.UsagePath,
+    OpenaiPath.SubsPath,
+  ].includes(subpath);
+  const billing =
+    subpath === OpenaiPath.UsagePath || subpath === OpenaiPath.SubsPath;
+  if (
+    !ALLOWED_PATH.has(subpath) ||
+    req.method !== (readOnly ? "GET" : "POST") ||
+    (billing && getServerSideConfig().hideBalanceQuery)
+  ) {
     return NextResponse.json(
       {
         error: true,
@@ -59,7 +71,7 @@ export async function handle(
   }
 
   try {
-    const response = await requestOpenai(req);
+    const response = await requestOpenai(req, subpath);
 
     // list models
     if (subpath === OpenaiPath.ListModelPath && response.status === 200) {
@@ -67,12 +79,15 @@ export async function handle(
       const availableModels = getModels(resJson);
       return NextResponse.json(availableModels, {
         status: response.status,
+        headers: { "Cache-Control": "private, no-store" },
       });
     }
 
     return response;
   } catch (e) {
-    console.error("[OpenAI] ", e);
-    return NextResponse.json(prettyObject(e));
+    return NextResponse.json(
+      { error: true, msg: "Provider request failed" },
+      { status: 502 },
+    );
   }
 }

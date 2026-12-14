@@ -1,7 +1,7 @@
 export class AudioHandler {
   private context: AudioContext;
   private mergeNode: ChannelMergerNode;
-  private analyserData: Uint8Array;
+  private analyserData: Uint8Array<ArrayBuffer>;
   public analyser: AnalyserNode;
   private workletNode: AudioWorkletNode | null = null;
   private stream: MediaStream | null = null;
@@ -151,7 +151,7 @@ export class AudioHandler {
   _saveData(data: Int16Array, bytesPerSample = 16): Blob {
     const headerLength = 44;
     const numberOfChannels = 1;
-    const byteLength = data.buffer.byteLength;
+    const byteLength = data.byteLength;
     const header = new Uint8Array(headerLength);
     const view = new DataView(header.buffer);
     view.setUint32(0, 1380533830, false); // RIFF identifier 'RIFF'
@@ -169,7 +169,7 @@ export class AudioHandler {
     view.setUint32(40, byteLength, true); // data chunk length
 
     // using data.buffer, so no need to setUint16 to view.
-    return new Blob([view, data.buffer], { type: "audio/mpeg" });
+    return new Blob([view, data.slice()], { type: "audio/wav" });
   }
   savePlayFile() {
     // @ts-ignore
