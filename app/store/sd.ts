@@ -70,7 +70,11 @@ export const useSdStore = createPersistStore<
           prefix = accessStore.stabilityUrl || (ApiPath.Stability as string);
           bearerToken = getBearerToken(accessStore.stabilityApiKey);
         }
-        if (!bearerToken && accessStore.enabledAccessControl()) {
+        if (
+          prefix === ApiPath.Stability &&
+          !bearerToken &&
+          accessStore.enabledAccessControl()
+        ) {
           bearerToken = getBearerToken(
             ACCESS_CODE_PREFIX + accessStore.accessCode,
           );

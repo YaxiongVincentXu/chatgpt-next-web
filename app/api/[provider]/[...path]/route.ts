@@ -14,15 +14,63 @@ import { handle as deepseekHandler } from "../../deepseek";
 import { handle as siliconflowHandler } from "../../siliconflow";
 import { handle as xaiHandler } from "../../xai";
 import { handle as chatglmHandler } from "../../glm";
-import { handle as proxyHandler } from "../../proxy";
 import { handle as ai302Handler } from "../../302ai";
+
+// These providers build their upstream URL from the incoming path. Only
+// expose the operations supported by the chat client.
+const chat = /^v1\/chat\/completions$/;
+const operations = new Map<string, RegExp>([
+  [ApiPath.Google, /^v1beta\/models\/[a-zA-Z0-9._-]+:streamGenerateContent$/],
+  [
+    ApiPath.Baidu,
+    /^rpc\/2\.0\/ai_custom\/v1\/wenxinworkshop\/chat\/[a-zA-Z0-9._-]+$/,
+  ],
+  [ApiPath.ByteDance, /^api\/v3\/chat\/completions$/],
+  [
+    ApiPath.Alibaba,
+    /^v1\/services\/aigc\/(?:text|multimodal)-generation\/generation$/,
+  ],
+  [ApiPath.Moonshot, chat],
+  [ApiPath.Stability, /^v2beta\/stable-image\/generate\/[a-zA-Z0-9_-]+$/],
+  [ApiPath.Iflytek, chat],
+  [ApiPath.DeepSeek, /^chat\/completions$/],
+  [ApiPath.XAI, chat],
+  [
+    ApiPath.ChatGLM,
+    /^api\/paas\/v4\/(?:chat\/completions|(?:images|videos)\/generations)$/,
+  ],
+  [ApiPath.SiliconFlow, chat],
+  [ApiPath["302.AI"], /^(?:v1\/chat\/completions|jina\/v1\/embeddings)$/],
+]);
 
 async function handle(
   req: NextRequest,
-  { params }: { params: { provider: string; path: string[] } },
+  context: { params: Promise<{ provider: string; path: string[] }> },
 ) {
+  const params = await context.params;
   const apiPath = `/api/${params.provider}`;
-  console.log(`[${params.provider} Route] params `, params);
+  if (
+    params.path.some(
+      (part) =>
+        !part || part === "." || part === ".." || /[/\\%?#\s]/.test(part),
+    )
+  ) {
+    return new Response(null, { status: 404 });
+  }
+  const operation = operations.get(apiPath);
+  const path = params.path.join("/");
+  if (operation) {
+    const list =
+      (apiPath === ApiPath.SiliconFlow || apiPath === ApiPath["302.AI"]) &&
+      path === "v1/models";
+    if (
+      list
+        ? req.method !== "GET"
+        : req.method !== "POST" || !operation.test(path)
+    ) {
+      return new Response(null, { status: 404 });
+    }
+  }
   switch (apiPath) {
     case ApiPath.Azure:
       return azureHandler(req, { params });
@@ -56,30 +104,11 @@ async function handle(
     case ApiPath["302.AI"]:
       return ai302Handler(req, { params });
     default:
-      return proxyHandler(req, { params });
+      return new Response(null, { status: 404 });
   }
 }
 
 export const GET = handle;
 export const POST = handle;
 
-export const runtime = "edge";
-export const preferredRegion = [
-  "arn1",
-  "bom1",
-  "cdg1",
-  "cle1",
-  "cpt1",
-  "dub1",
-  "fra1",
-  "gru1",
-  "hnd1",
-  "iad1",
-  "icn1",
-  "kix1",
-  "lhr1",
-  "pdx1",
-  "sfo1",
-  "sin1",
-  "syd1",
-];
+export const runtime = "nodejs";

@@ -15,14 +15,8 @@ export async function createClient(
   const transport = new StdioClientTransport({
     command: config.command,
     args: config.args,
-    env: {
-      ...Object.fromEntries(
-        Object.entries(process.env)
-          .filter(([_, v]) => v !== undefined)
-          .map(([k, v]) => [k, v as string]),
-      ),
-      ...(config.env || {}),
-    },
+    // Only pass variables explicitly configured for this local tool.
+    env: config.env ?? {},
   });
 
   const client = new Client(
@@ -51,5 +45,5 @@ export async function executeRequest(
   client: Client,
   request: McpRequestMessage,
 ) {
-  return client.request(request, z.any());
+  return client.request(request, z.object({}).passthrough());
 }

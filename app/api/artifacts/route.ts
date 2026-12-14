@@ -1,73 +1,61 @@
-import md5 from "spark-md5";
 import { NextRequest, NextResponse } from "next/server";
+import { validAccessCode } from "../auth";
 import { getServerSideConfig } from "@/app/config/server";
 
-async function handle(req: NextRequest, res: NextResponse) {
-  const serverConfig = getServerSideConfig();
-  const storeUrl = () =>
-    `https://api.cloudflare.com/client/v4/accounts/${serverConfig.cloudflareAccountId}/storage/kv/namespaces/${serverConfig.cloudflareKVNamespaceId}`;
-  const storeHeaders = () => ({
-    Authorization: `Bearer ${serverConfig.cloudflareKVApiKey}`,
-  });
-  if (req.method === "POST") {
-    const clonedBody = await req.text();
-    const hashedCode = md5.hash(clonedBody).trim();
-    const body: {
-      key: string;
-      value: string;
-      expiration_ttl?: number;
-    } = {
-      key: hashedCode,
-      value: clonedBody,
-    };
-    try {
-      const ttl = parseInt(serverConfig.cloudflareKVTTL as string);
-      if (ttl > 60) {
-        body["expiration_ttl"] = ttl;
-      }
-    } catch (e) {
-      console.error(e);
-    }
-    const res = await fetch(`${storeUrl()}/bulk`, {
-      headers: {
-        ...storeHeaders(),
-        "Content-Type": "application/json",
-      },
-      method: "PUT",
-      body: JSON.stringify([body]),
-    });
-    const result = await res.json();
-    console.log("save data", result);
-    if (result?.success) {
-      return NextResponse.json(
-        { code: 0, id: hashedCode, result },
-        { status: res.status },
-      );
-    }
-    return NextResponse.json(
-      { error: true, msg: "Save data error" },
-      { status: 400 },
-    );
-  }
-  if (req.method === "GET") {
-    const id = req?.nextUrl?.searchParams?.get("id");
-    const res = await fetch(`${storeUrl()}/values/${id}`, {
-      headers: storeHeaders(),
-      method: "GET",
-    });
-    return new Response(res.body, {
-      status: res.status,
-      statusText: res.statusText,
-      headers: res.headers,
-    });
-  }
-  return NextResponse.json(
-    { error: true, msg: "Invalid request" },
-    { status: 400 },
-  );
+export const runtime = "nodejs";
+
+function storage() {
+  const {
+    cloudflareAccountId,
+    cloudflareKVNamespaceId,
+    cloudflareKVApiKey,
+    cloudflareKVTTL,
+  } = getServerSideConfig();
+  if (!cloudflareAccountId || !cloudflareKVNamespaceId || !cloudflareKVApiKey)
+    return;
+  return {
+    url: `https://api.cloudflare.com/client/v4/accounts/${cloudflareAccountId}/storage/kv/namespaces/${cloudflareKVNamespaceId}/values/`,
+    headers: { Authorization: `Bearer ${cloudflareKVApiKey}` },
+    ttl: Number(cloudflareKVTTL),
+  };
 }
 
-export const POST = handle;
-export const GET = handle;
+export async function POST(req: NextRequest) {
+  if (!validAccessCode(req)) return new Response(null, { status: 401 });
+  const kv = storage();
+  if (!kv) return new Response(null, { status: 404 });
+  const id = crypto.randomUUID().replaceAll("-", "");
+  const url = new URL(kv.url + id);
+  if (Number.isSafeInteger(kv.ttl) && kv.ttl >= 60) {
+    url.searchParams.set("expiration_ttl", String(kv.ttl));
+  }
+  const res = await fetch(url, {
+    method: "PUT",
+    headers: kv.headers,
+    redirect: "error",
+    body: await req.text(),
+  });
+  if (!res.ok) return new Response(null, { status: 502 });
+  return NextResponse.json({ code: 0, id });
+}
 
-export const runtime = "edge";
+// Published snippets stay readable by link. Serve only inert text on this origin.
+export async function GET(req: NextRequest) {
+  const kv = storage();
+  const id = req.nextUrl.searchParams.get("id");
+  if (!kv || !id || !/^[a-f0-9]{32}$/.test(id))
+    return new Response(null, { status: 404 });
+  const response = await fetch(kv.url + id, {
+    headers: kv.headers,
+    redirect: "error",
+    cache: "no-store",
+  });
+  if (!response.ok)
+    return new Response(null, { status: response.status === 404 ? 404 : 502 });
+  return new Response(response.body, {
+    headers: {
+      "Content-Type": "text/plain; charset=utf-8",
+      "X-Content-Type-Options": "nosniff",
+    },
+  });
+}
